@@ -93,6 +93,13 @@ Run `!plannotator review` to open the code review UI for your current changes:
 
 This captures your git diff, opens a browser with the review UI, and waits for your feedback. When you submit annotations, the feedback is printed to stdout.
 
+For a review you want to read at your own pace, run `plannotator review --send-to-codex [PR_URL]`
+from an interactive Codex session with CLI 0.149 or newer. The command returns after the browser
+review is ready. Submitting feedback or approving queues a new turn in the same Codex thread.
+Closing the review sends nothing. If Codex cannot queue the feedback, the review keeps your
+annotations and shows the error.
+
+
 ### Annotate Markdown
 
 Run `!plannotator annotate` to annotate any markdown file:

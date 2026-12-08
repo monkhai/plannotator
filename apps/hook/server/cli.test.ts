@@ -108,7 +108,7 @@ describe("CLI subcommand help", () => {
 
   test("renders subcommand-specific usage", () => {
     expect(formatSubcommandHelp("review")).toContain(
-      "plannotator review [--git | --gitbutler]",
+      "plannotator review [--send-to-codex] [--git | --gitbutler]",
     );
     expect(formatSubcommandHelp("review")).toContain("--gitbutler");
     // Deliberate literals: the open-state flag tokens are API surface.

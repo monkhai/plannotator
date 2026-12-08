@@ -18,7 +18,13 @@ Reviewing one layer of a stacked branch? Pass `--base <the branch immediately be
 
 To review another repository or worktree, pass its directory (relative to the current session or absolute), e.g. `plannotator review ../feature-worktree`. Quote paths containing spaces. Feedback names the selected directory; apply changes there.
 
-Behavior:
+In an interactive Codex session, when `plannotator review --help` lists `--send-to-codex`,
+put it immediately after `review` for a walkthrough the user can read at their own pace.
+Share the ready URL and end the turn. The review sends feedback as the next turn in the same
+conversation. For a review that must gate this turn, or a host without that flag, use the
+waiting flow below.
+
+Waiting flow:
 
 1. Launch the command with Bash.
 2. Wait for it to finish.

@@ -166,6 +166,7 @@ import { exitOnPortInUse } from "./port-in-use";
 import { exitWhenParentGone } from "./orphan-plan-review";
 import { cliReviewAgentWatch, endReviewWhenAgentGone, noTabMsFromEnv } from "./review-agent-watch";
 import { reviewT3Wake } from "./review-t3-wake";
+import { CODEX_REVIEW_FLAG, CODEX_REVIEW_WORKER, codexReviewDelivery, startCodexReview } from "./review-codex";
 import { parseModPlanInput, readModPlanRevision, writeModPlanRevisionAck } from "./claude-mod-plan";
 import { INBOX_SESSION_HOST_NAMES, inboxHostSessionFromEnv } from "./inbox-mcp-shim";
 import { isInboxSessionId } from "@plannotator/core/inbox-types";
@@ -1549,7 +1550,8 @@ if (args[0] === "sessions") {
   // CODE REVIEW MODE
   // ============================================
 
-  const reviewArgs = parseReviewArgs(args.slice(1));
+  const sendToCodex = args[1] === CODEX_REVIEW_FLAG;
+  const reviewArgs = parseReviewArgs(args.slice(sendToCodex ? 2 : 1));
   // Argument-shape failures (unknown/typo'd flags) refuse to start a session:
   // silently dropping them is how `--bse main` used to open a review as if
   // nothing happened. Review has no strict-gate mode, so this is exit 1 like
@@ -1558,6 +1560,36 @@ if (args[0] === "sessions") {
     for (const parseError of reviewArgs.errors) console.error(parseError);
     console.error("Run 'plannotator review --help' for usage.");
     process.exit(1);
+  }
+  let codexDelivery: Awaited<ReturnType<typeof codexReviewDelivery>> = null;
+  if (sendToCodex) {
+    if (reviewArgs.gate || jsonFlag || process.env.PLANNOTATOR_HOST_RESULT_FILE || reviewLiveSessionOf(process.env)) {
+      console.error("--send-to-codex cannot be combined with a review whose caller consumes its result.");
+      process.exit(1);
+    }
+    if (tailscaleFlag || cloudflareAccessFlag) {
+      console.error("--send-to-codex currently supports local review sessions only.");
+      process.exit(1);
+    }
+    if (process.env[CODEX_REVIEW_WORKER] !== "1") {
+      if (reviewArgs.patchFile === "-") {
+        console.error("--send-to-codex requires a file path when reviewing a patch.");
+        process.exit(1);
+      }
+      try {
+        const url = await startCodexReview(inboxSelfCommand(), process.argv.slice(2));
+        console.log(`Plannotator session ready: ${url}\nReview feedback will return in a new Codex turn.`);
+        process.exit(0);
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(1);
+      }
+    }
+    codexDelivery = await codexReviewDelivery();
+    if (!codexDelivery) {
+      console.error("--send-to-codex requires an interactive Codex session and Codex CLI 0.149 or newer. Run without the flag for a waiting review.");
+      process.exit(1);
+    }
   }
   const urlArg = reviewArgs.prUrl;
   const reviewDirectory = resolveCliReviewDirectory(reviewArgs, process.env.PLANNOTATOR_CWD || process.cwd());
@@ -1924,7 +1956,7 @@ if (args[0] === "sessions") {
   // Who reads the decision, and whether they are gone (review-agent-watch.ts).
   // A review the Inbox opened from a live thread answers into that thread:
   // no agent to lose.
-  const cliWatch = liveSession ? null : cliReviewAgentWatch();
+  const cliWatch = liveSession || codexDelivery ? null : cliReviewAgentWatch();
   // In a T3 Code thread whose Claude T3 stopped, Send wakes the thread first
   // (review-t3-wake.ts).
   const t3Wake = reviewT3Wake(cliWatch);
@@ -1932,6 +1964,7 @@ if (args[0] === "sessions") {
   const server = await startReviewServer({
     agentPresence: agentWatch ? () => agentWatch.presence() : undefined,
     reviveAgent: t3Wake?.revive,
+    deliverFeedback: codexDelivery ?? undefined,
     liveReviewAgent: reviewLiveTargetOf(process.env.PLANNOTATOR_SESSION_TAG),
     liveReviewKey: liveSession ? { key: liveSession.key, title: liveSession.title } : null,
     rawPatch,
@@ -2023,6 +2056,7 @@ if (args[0] === "sessions") {
   }
 
   // Output feedback (captured by slash command)
+  if (codexDelivery) process.exit(0);
   result.feedback = withReviewDirectory(result.feedback, result.reviewDirectory);
   const output = buildReviewOutput(result, detectedOrigin);
   // The server names the target as it stands at decision time (an in-place

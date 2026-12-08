@@ -182,6 +182,7 @@ import {
 } from "./marker-review";
 import { agentSwitchConfigToSave, agentToolSaveFailed, cookieHostConfigWrite, loadConfig, saveConfig, saveFirstRunSeen, detectGitUser, getServerConfig, parseDisplayOptionsConfig, parsePackageChangesConfig, parseReviewAnalysisConfig, resolveAIEnabled, resolvePackageLookup, resolveClaudeSandbox, resolveCursorSandbox, resolveFeedbackHistory, resolveGuideHistory, resolveGitRemoteCheck, resolveReviewProgress } from "./config";
 import { getAutoUpdateAdvert, getUpdateAdvert, handleUpdateRoute } from "./auto-update";
+import { withReviewDirectory } from "@plannotator/shared/review-args";
 import { appendFeedbackRecord, countChangedFiles, deriveFeedbackProject, type FeedbackDecision, type FeedbackReviewTarget } from "@plannotator/shared/feedback-archive";
 import { isFaviconStyle, type FaviconStyle } from "@plannotator/shared/favicon";
 import { type PRMetadata, type PRRef, type PRReviewFileComment, type PRStackTree, type PRListItem, fetchPR, fetchPRFileContent, fetchPRFileBytes, fetchPRTree, fetchPRContext, submitPRReview, parseFileLevelComments, parsePRReviewAction, fetchPRViewedFiles, markPRFilesViewed, fetchPRStack, fetchPRList, getPRUser, parsePRUrl, prRefFromMetadata, isSameProject, getDisplayRepo, getMRLabel, getMRNumberLabel, getPRNumber, prCommandRuntime } from "./pr";
@@ -372,6 +373,8 @@ export interface ReviewServerOptions {
   gitRemoteCheck?: boolean;
   /** Cleanup callback invoked when server stops (e.g., remove temp worktree) */
   onCleanup?: () => void | Promise<void>;
+  /** Host transport for reviews that outlive the originating command. Returns a retrievable error on failure. */
+  deliverFeedback?: (result: { approved: boolean; feedback: string }, target: string) => Promise<string | null>;
   liveReviewAgent?: ReviewLiveTarget | null;
   liveReviewDataDir?: string;
   liveReviewKey?: { key: string; title: string } | null;
@@ -2000,6 +2003,7 @@ export async function startReviewServer(
 
   // Decision promise
   let reviewDecided = false;
+  let deliveringFeedback = false;
   const reviveAgent = options.reviveAgent ? oneReviveAtATime(options.reviveAgent) : undefined;
   let resolveDecision: (result: {
     approved: boolean;
@@ -4432,6 +4436,7 @@ export async function startReviewServer(
               return Response.json(serverSessionMismatchBody(), { status: 409 });
             }
             if (reviewDecided) return reviewAlreadyDecided();
+            if (deliveringFeedback) return Response.json({ error: "Feedback is still being sent." }, { status: 409 });
             // Decision-only line: a dismissal carries no content, and how
             // often reviews are closed without feedback is exactly the
             // behavior data the archive exists to answer.
@@ -4480,6 +4485,22 @@ export async function startReviewServer(
               const hasContent =
                 (typeof feedbackValue === "string" && feedbackValue.trim().length > 0) ||
                 (Array.isArray(annotationsValue) && annotationsValue.length > 0);
+              if (deliveringFeedback) return Response.json({ error: "Feedback is still being sent." }, { status: 409 });
+              if (options.deliverFeedback && body.platform !== true) {
+                const directory = options.includeReviewDirectory && !isPRMode && !isStaticPatchMode ? resolveAgentCwd() : undefined;
+                const feedback = withReviewDirectory(typeof feedbackValue === "string" ? feedbackValue : "", directory);
+                deliveringFeedback = true;
+                try {
+                  const message = await options.deliverFeedback(
+                    { approved, feedback },
+                    prMetadata?.url ?? resolveAgentCwd(),
+                  );
+                  if (message) return Response.json({ error: message }, { status: 503 });
+                  if (reviewDecided) return reviewAlreadyDecided();
+                } finally {
+                  deliveringFeedback = false;
+                }
+              }
               const durable = archiveReviewSubmission(
                 feedbackValue,
                 annotationsValue,
